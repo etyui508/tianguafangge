@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+package="com.tianguafangge">
+
+<!-- 需要的权限 -->
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<!-- 列出已安装应用（应用扫描/紧急控制台） -->
+<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+<!-- 读取下载目录脚本文件（Android 12 及以下） -->
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+android:maxSdkVersion="32" />
+<!-- 写扫描报告到 Download -->
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+android:maxSdkVersion="28" />
+<!-- Android 11+ 的所有文件访问 -->
+<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+<!-- 无障碍服务从后台唤起界面时的悬浮窗辅助 -->
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+<!-- 安装内置的官方 Stellar Manager APK（仍需系统安装确认） -->
+<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+<!-- Shizuku（免 root 特权通道） -->
+<uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+<application
+android:allowBackup="true"
+android:icon="@mipmap/ic_launcher"
+android:label="甜瓜防护助手"
+android:requestLegacyExternalStorage="true"
+android:theme="@style/Theme.MyApplication">
+
+        <activity
+        android:name=".MainActivity"
+        android:exported="true">
+<intent-filter>
+<action android:name="android.intent.action.MAIN" />
+<category android:name="android.intent.category.LAUNCHER" />
+</intent-filter>
+        </activity>
+
+        <activity
+            android:name=".CloudflareChallengeActivity"
+            android:exported="false" />
+
+<!-- 注册监控服务 -->
+<service android:name=".GuardService" android:exported="false" />
+
+<!-- 注册无障碍救机服务（系统绑定，需用户在设置里授权） -->
+<service
+android:name=".EmergencyAccessibilityService"
+android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+android:exported="true">
+<intent-filter>
+<action android:name="android.accessibilityservice.AccessibilityService" />
+</intent-filter>
+<meta-data
+android:name="android.accessibilityservice"
+android:resource="@xml/accessibility_service_config" />
+</service>
+
+<!-- Shizuku 授权 Provider：Shizuku 通过它向本应用发放 binder。
+注意不能声明 android:permission="android.permission.BIND_SHIZUKU_PROVIDER"：
+该权限在本机 Android 上无任何应用持有，会导致 Shizuku(uid 2000) 打开 provider 时被系统拒绝，
+表现为「未检测到 Shizuku」。Provider 内部会自行校验调用方。 -->
+<provider
+android:name="rikka.shizuku.ShizukuProvider"
+android:authorities="${shizukuAuthority}"
+android:multiprocess="false"
+android:exported="true"
+android:enabled="true" />
+
+<!-- Stellar 原生 API Provider；由 Stellar 服务向本应用发放 Binder -->
+<provider
+android:name="roro.stellar.StellarProvider"
+android:authorities="${stellarAuthority}"
+android:multiprocess="false"
+android:exported="true"
+android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+<!-- 只向系统安装器临时授予内置 Stellar APK 的读取权限 -->
+<provider
+android:name=".BundledApkProvider"
+android:authorities="${bundledApkAuthority}"
+android:exported="false"
+android:grantUriPermissions="true" />
+
+<!-- Stellar 兼容层声明基础权限；实际授权仍由 Stellar Manager 完成 -->
+<meta-data
+android:name="roro.stellar.permissions"
+android:value="stellar" />
+
+<!-- 官方 Shizuku Provider 13.1.5 的 V3 协议声明 -->
+<meta-data
+android:name="moe.shizuku.client.V3_SUPPORT"
+android:value="true" />
+
+</application>
+</manifest>

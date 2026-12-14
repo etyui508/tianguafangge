@@ -1,0 +1,29 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# ---- 开源前追加（2026-12-13）----
+# 编辑器/IDE 本地状态：含手机与电脑的绝对路径，不可公开
+settings.json
+.project
+# 构建时随机生成的包名后缀，含签名线索
+random-package-suffix.txt
+# 打包产物与归档
+*.zip
+*.apk
+!app/src/main/assets/stellar-v1.1-release.apk
+!app/src/main/assets/tianguafangge-random.apk
+randomclone/build
+UI源码提取/

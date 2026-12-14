@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 原模板颜色（保留，避免其他文件引用时报错） -->
+    <color name="purple_200">#FFBB86FC</color>
+    <color name="purple_500">#FF6200EE</color>
+    <color name="purple_700">#FF3700B3</color>
+    <color name="teal_200">#FF03DAC5</color>
+    <color name="teal_700">#FF018786</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- 甜瓜防格 新界面色板 -->
+    <color name="tgf_surface">#FFFFFFFF</color>
+    <color name="tgf_stroke">#FFE1E9E4</color>
+    <color name="tgf_ink">#FF14231C</color>
+    <color name="tgf_ink2">#FF55655C</color>
+    <color name="tgf_ink3">#FF8B988F</color>
+    <color name="tgf_green">#FF0E9F6E</color>
+    <color name="tgf_green_dark">#FF08684A</color>
+    <color name="tgf_green_soft">#FFE5F5EC</color>
+    <color name="tgf_red">#FFE0443E</color>
+    <color name="tgf_red_dark">#FFB42318</color>
+    <color name="tgf_red_soft">#FFFDEDEB</color>
+    <color name="tgf_red_stroke">#FFF8D0CC</color>
+    <color name="tgf_ripple_green">#260E9F6E</color>
+    <color name="tgf_ripple_red">#33FFFFFF</color>
+    <color name="tgf_white_80">#CCFFFFFF</color>
+</resources>

@@ -1,0 +1,14 @@
+Bundled third-party software
+============================
+
+Project: Stellar
+Package: roro.stellar.manager
+Version: 1.1 (versionCode 101000)
+Source: https://github.com/roro2239/Stellar
+License: Mozilla Public License 2.0
+Bundled APK SHA-256:
+47276b8b9296553cde1e29bd67f925d993b33a4e52bc8e6c78f283691f670856
+
+The Stellar APK is bundled unmodified as a separate installer asset.
+The full MPL-2.0 text is included at assets/licenses/Stellar-MPL-2.0.txt.
+Source code is available at the project URL above.
