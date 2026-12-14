@@ -35,8 +35,8 @@ android {
         applicationId "com.tianguafangge.r${randomSuffix}"
         minSdk 26
         targetSdk 31
-        versionCode 30
-        versionName "2.5.0"
+        versionCode 32
+        versionName "2.6.0"
         manifestPlaceholders = [
             shizukuAuthority: "com.tianguafangge.r${randomSuffix}.shizuku",
             stellarAuthority: "com.tianguafangge.r${randomSuffix}.stellar",

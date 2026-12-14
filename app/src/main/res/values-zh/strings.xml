@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 <string name="app_name">甜瓜防护助手</string>
-<string name="app_version_base" translatable="false">2.5.1</string>
-<string name="version_badge_default" translatable="false">v2.5.1</string>
+<string name="app_version_base" translatable="false">2.6.0</string>
+<string name="version_badge_default" translatable="false">v2.6.0</string>
 <!-- 以下 4 个颜色名沿用旧版，其他文件可能仍在引用；数值已换成新色板 -->
 <color name="teal_primary">#0E9F6E</color>
 <color name="teal_dark">#08684A</color>
