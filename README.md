@@ -144,11 +144,7 @@ See [NOTICE](NOTICE) for details, including the bundled APK checksum.
 
 ## License
 
-Mozilla Public License 2.0 — see [LICENSE](LICENSE).
-
-Files you modify must be published under MPL-2.0. Files you do not modify carry
-no obligation. The names "甜瓜防格" and "TianguaFangge" are project marks and are
-not licensed under MPL-2.0 §2.3.
+MIT — see [LICENSE](LICENSE).
 
 ## Disclaimer
 
