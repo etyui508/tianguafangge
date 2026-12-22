@@ -1,6 +1,7 @@
 # TianguaFangge
 
 **A guard against malicious device-wiping scripts on Android.**
+**The project lead has gone AWOL!!Maintenance of this project has been suspended indefinitely!!**
 
 TianguaFangge (甜瓜防格) watches for the kind of scripts that factory-reset your
 phone, wipe `/data`, destroy the GPT, or brick the bootloader — the payloads that
