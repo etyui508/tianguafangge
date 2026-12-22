@@ -142,7 +142,7 @@ See [NOTICE](NOTICE) for details, including the bundled APK checksum.
 
 ## License
 
-MLP — see [LICENSE](LICENSE).
+MPL — see [LICENSE](LICENSE).
 
 ## Disclaimer
 
