@@ -121,7 +121,7 @@ $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs -v app-release.a
 
 ## 许可
 
-MIT 许可证 —— 见 [LICENSE](LICENSE)。
+MLP 许可证 —— 见 [LICENSE](LICENSE)。
 
 ## 免责
 
