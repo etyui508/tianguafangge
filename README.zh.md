@@ -122,9 +122,7 @@ $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs -v app-release.a
 
 ## 许可
 
-Mozilla Public License 2.0 —— 见 [LICENSE](LICENSE)。
-
-修改过的文件必须以 MPL-2.0 公开；未修改的文件不受约束。"甜瓜防格"、"TianguaFangge" 为项目名称，按 MPL-2.0 §2.3 不授予商标使用许可。
+MIT 许可证 —— 见 [LICENSE](LICENSE)。
 
 ## 免责
 

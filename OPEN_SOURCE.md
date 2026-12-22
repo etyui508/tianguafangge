@@ -1,26 +1,12 @@
-# 开源方案（MPL-2.0）
+# 开源方案（MIT）
 
 ## 一、许可
 
-本项目采用 **Mozilla Public License 2.0**。
+本项目自身的代码采用 **MIT 许可证**。
 
 - 全文：`LICENSE`
 - 第三方说明：`NOTICE`
-- 每个源文件头部已按 MPL 官方建议加三行声明
-
-### 为什么是 MPL-2.0 而不是 MIT
-
-| | MIT | MPL-2.0 |
-|---|---|---|
-| 保留版权声明 | 要 | 要 |
-| 修改后的**文件**必须开源 | ❌ 不要求 | ✅ 要求 |
-| 未经修改的文件 | 无约束 | 无约束 |
-| 可与闭源模块共存 | ✅ | ✅ |
-| 专利授权 | ❌ | ✅ |
-| 商标授权 | 未提及 | 明确不授权 |
-
-关键差别只有一条：**别人改过的文件必须公开**。
-防的是"fork 后改个名字闭源分发"，这正是本项目要防的场景。
+- Stellar 等第三方组件仍按各自许可证发布，详见 `NOTICE`
 
 ---
 
@@ -63,7 +49,7 @@ grep -rn "admin\|secret\|private_key\|BEGIN PRIVATE" app/src/main/java/ | grep -
 test -f LICENSE && test -f NOTICE && test -f app/src/main/assets/licenses/Stellar-MPL-2.0.txt
 
 # 4. 确认每个源文件有头
-grep -L "Mozilla Public" app/src/main/java/com/tianguafangge/*.java
+grep -L "SPDX-License-Identifier: MIT" app/src/main/java/com/tianguafangge/*.java
 
 # 5. 构建一次，确保没被 gitignore 误伤
 ./gradlew assembleRelease
@@ -71,20 +57,9 @@ grep -L "Mozilla Public" app/src/main/java/com/tianguafangge/*.java
 
 ---
 
-## 四、已知的公开义务
-
-按 MPL-2.0 第 3.2 条，分发二进制时必须告知接收者如何获取源码。
-建议在应用内"关于"页加一行：
-
-> 本应用基于 MPL-2.0 发布，源码见 github.com/<org>/tianguafangge-client
-
-以及 `AboutDialog` 或 README 里指向仓库地址。
-
----
-
-## 五、不做的事
+## 四、注意事项
 
 - 不加壳（当前未加，保持）
 - 不在客户端内嵌服务端密钥
-- 不使用 "甜瓜防格" 商标授权给第三方（MPL 2.3 不授予商标权）
+- 项目名称和标识不随 MIT 许可证授予商标权
 - 不把规则库塞进 APK（规则从云端下发，公开的只有匹配引擎）
