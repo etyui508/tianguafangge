@@ -121,7 +121,7 @@ $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs -v app-release.a
 
 ## 许可
 
-MLP 许可证 —— 见 [LICENSE](LICENSE)。
+MPL 许可证 —— 见 [LICENSE](LICENSE)。
 
 ## 免责
 
