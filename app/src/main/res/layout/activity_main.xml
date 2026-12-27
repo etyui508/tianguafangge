@@ -505,6 +505,22 @@
                 android:drawableStart="@drawable/ic_info"
                 android:drawableEnd="@drawable/ic_chevron"
                 android:text="@string/ui_031" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="8dp"
+                android:background="@color/tgf_stroke" />
+
+            <Button
+                android:id="@+id/btn_install_module"
+                style="@style/Tgf.Row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:drawableStart="@drawable/ic_layers"
+                android:drawableEnd="@drawable/ic_chevron"
+                android:text="@string/ui_055" />
         </LinearLayout>
 
         <!-- ========== 页脚 ========== -->

@@ -45,6 +45,11 @@ android:theme="@style/Theme.MyApplication">
             android:name=".CloudflareChallengeActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".IntegrityBlockActivity"
+            android:exported="false"
+            android:label="@string/integrity_title" />
+
 <!-- 注册监控服务 -->
 <service android:name=".GuardService" android:exported="false" />
 
@@ -96,6 +101,25 @@ android:value="stellar" />
 <meta-data
 android:name="moe.shizuku.client.V3_SUPPORT"
 android:value="true" />
+
+        <!-- LSPosed 把脚本字节交回这里。判断只在本进程里做。 -->
+        <provider
+            android:name=".ScriptGateProvider"
+            android:authorities="${scriptGateAuthority}"
+            android:exported="true" />
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="只把即将执行的脚本交回甜瓜防格，由应用判断放行或拦截。" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
 
 </application>
 </manifest>

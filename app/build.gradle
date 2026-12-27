@@ -34,12 +34,13 @@ android {
         applicationId "com.tianguafangge"
         minSdk 26
         targetSdk 31
-        versionCode 32
-        versionName "2.6.0"
+        versionCode 33
+        versionName "2.6.1"
         manifestPlaceholders = [
             shizukuAuthority: "com.tianguafangge.shizuku",
             stellarAuthority: "com.tianguafangge.stellar",
-            bundledApkAuthority: "com.tianguafangge.stellar.install"
+            bundledApkAuthority: "com.tianguafangge.stellar.install",
+            scriptGateAuthority: "com.tianguafangge.scriptgate"
         ]
     }
 
@@ -65,6 +66,8 @@ dependencies {
     // Vendored official Shizuku 13.1.5 and Stellar API 1.0.3 SDKs.
     implementation fileTree(dir: 'libs', include: ['*.jar'], exclude: ['stellar-*.jar'])
     implementation fileTree(dir: 'libs-android', include: ['*.jar'])
+    // Compile-only. LSPosed supplies the real classes. Do not package this jar.
+    compileOnly files('libs-xposed/xposed-api-82.jar')
 }
 
 def randomCloneApk = project(':randomclone').layout.buildDirectory.file(

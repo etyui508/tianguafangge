@@ -16,7 +16,7 @@
     <string name="j_014">无法打开应用设置</string>
     <string name="j_015">防护运行中</string>
     <string name="j_016">防护未启动</string>
-    <string name="j_017">监控运行中</string>
+    <string name="j_017">长按关闭防护</string>
     <string name="j_018">启动后台实时监控</string>
     <string name="j_019">一键授权：后续步骤</string>
     <string name="j_020">运行时权限已处理完。\n\n还需按需开启：\n</string>

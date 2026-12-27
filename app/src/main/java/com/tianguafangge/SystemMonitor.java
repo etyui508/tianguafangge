@@ -91,7 +91,8 @@ public final class SystemMonitor {
             + "lower=$(printf '%s' \"$name\" | tr 'A-Z' 'a-z'); "
             + "case \"$lower\" in "
             + "*magisk*|*zygisk*|*ksud*|*apd*|*riru*|*lspd*|*lsposed*|*shamiko*|"
-            + "*shizuku*|*stellar*|*tianguafangge*) continue;; esac; "
+            + "*shizuku*|*stellar*|*tianguafangge*|*mt.plus*|*mtmanager*|*apatch*|"
+            + "*kernelsu*|*mmrl*|*termex*) continue;; esac; "
             + "kill -9 \"$pid\" 2>/dev/null; "
             + "done; sleep 0.2; done; echo PURGE_DONE";
         return PrivilegedExecutor.run(command, 12000L);
@@ -112,7 +113,12 @@ public final class SystemMonitor {
             "com.rifsxd.ksunext",
             "me.weishu.kernelsu",
             "com.dergoogler.mmrl",
-            "org.lsposed.manager"
+            "com.dergoogler.mmrl.wx",
+            "org.lsposed.manager",
+            "bin.mt.plus",
+            "bin.mt.plus.canary",
+            "bin.mt.termex",
+            "me.bmax.apatch"
         };
         for (String packageName : packages) {
             try {
@@ -156,10 +162,63 @@ public final class SystemMonitor {
             }
         } catch (Throwable ignored) {
         }
+        for (String uid : hiddenManagerUids().split(" ")) {
+            if (uid.isEmpty()) continue;
+            try {
+                uids.add(Integer.valueOf(uid));
+            } catch (NumberFormatException ignored) {
+            }
+        }
         for (Integer uid : uids) {
             if (result.length() > 0) result.append(' ');
             result.append(uid);
         }
         return result.toString();
+    }
+
+    private static volatile String cachedHiddenUids = "";
+    private static volatile long cachedHiddenAt;
+
+    /**
+     * A hidden Magisk Manager has a random package name, so the static list
+     * misses it. Its config still contains su_multiuser_mode, or it keeps
+     * databases/magisk.db. The uid of that data directory is protected.
+     */
+    private static String hiddenManagerUids() {
+        long now = System.currentTimeMillis();
+        if (now - cachedHiddenAt < 60000L) return cachedHiddenUids;
+        cachedHiddenAt = now;
+        if (!RootShell.hasRootGranted()) {
+            cachedHiddenUids = "";
+            return "";
+        }
+        String output = RootShell.execRoot(
+            "tianguafangge-internal; "
+                + "for f in /data/user/0/*/shared_prefs/config.xml "
+                + "/data/user/0/*/databases/magisk.db; do "
+                + "[ -f \"$f\" ] || continue; "
+                + "case \"$f\" in *.xml) "
+                + "grep -q su_multiuser_mode \"$f\" || continue;; esac; "
+                + "dir=$(dirname \"$(dirname \"$f\")\"); "
+                + "stat -c %u \"$dir\" 2>/dev/null; "
+                + "done"
+        );
+        StringBuilder uids = new StringBuilder();
+        if (output != null) {
+            for (String line : output.split("\n")) {
+                String trimmed = line.trim();
+                if (!trimmed.matches("[0-9]{4,8}")) continue;
+                try {
+                    if (Integer.parseInt(trimmed) < 10000) continue;
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (uids.indexOf(trimmed) >= 0) continue;
+                if (uids.length() > 0) uids.append(' ');
+                uids.append(trimmed);
+            }
+        }
+        cachedHiddenUids = uids.toString();
+        return cachedHiddenUids;
     }
 }

@@ -16,17 +16,22 @@ public final class PrivilegedExecutor {
     public static final String MODE_ROOT = "Root";
     public static final String MODE_NONE = "无提权";
 
-    /** 当前可用的提权通道名。 */
+    /**
+     * 当前可用的提权通道名。
+     * root 只看缓存，避免界面每次刷新都向面具管理器再要一次授权。
+     */
     public static String currentMode() {
         if (StellarPrivilegeHelper.isReady()) return MODE_STELLAR;
         if (ShizukuHelper.isReady()) return MODE_SHIZUKU;
-        if (RootShell.hasRootGranted()) return MODE_ROOT;
+        if (RootShell.peekGranted()) return MODE_ROOT;
         return MODE_NONE;
     }
 
-    /** 是否具备执行特权命令的能力。 */
+    /** 是否具备执行特权命令的能力。root 同样只看缓存。 */
     public static boolean canExecute() {
-        return MODE_NONE.equals(currentMode()) ? false : true;
+        if (StellarPrivilegeHelper.isReady()) return true;
+        if (ShizukuHelper.isReady()) return true;
+        return RootShell.peekGranted();
     }
 
     /** 执行结果。 */
@@ -67,7 +72,8 @@ public final class PrivilegedExecutor {
         }
         return new Result(false, MODE_NONE,
                 "[DENIED] 当前既没有可用的 Shizuku，也没有已授权的 root。\n"
-                + "请先启动 Shizuku 并授权，或在 Magisk 中允许本应用使用 root。");
+                + "请先启动 Shizuku 并授权，或在面具管理器里允许本应用。"
+                + "传统面具的 su 在 /sbin/su。");
     }
 
     /**
@@ -92,7 +98,8 @@ public final class PrivilegedExecutor {
         }
         return new Result(false, MODE_NONE,
                 "[DENIED] 当前既没有可用的 Shizuku，也没有已授权的 root。\n"
-                + "请先启动 Shizuku 并授权，或在 Magisk 中允许本应用使用 root。");
+                + "请先启动 Shizuku 并授权，或在面具管理器里允许本应用。"
+                + "传统面具的 su 在 /sbin/su。");
     }
 
     /**
@@ -121,7 +128,7 @@ public final class PrivilegedExecutor {
         return "当前状态：" + currentMode() + "\n"
                 + "Shizuku / Stellar：" + ShizukuHelper.statusText() + "\n"
                 + "Stellar：" + StellarPrivilegeHelper.statusText() + "\n"
-                + "Root：" + (RootShell.hasRootGranted() ? "已授权" : "不可用") + "\n\n"
+                + "Root：" + RootShell.statusLine() + "\n\n"
                 + "冻结 / 停止 / 清除数据 / 卸载他应用都需要上面任意一种通道。";
     }
 }

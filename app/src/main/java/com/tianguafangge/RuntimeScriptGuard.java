@@ -6,6 +6,8 @@ import android.content.Context;
 import android.util.Base64;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -298,6 +300,45 @@ public final class RuntimeScriptGuard {
             && VirusRules.containsDanger(commandLine);
     }
 
+    /**
+     * Drop the scanner's own shell, the su gate, and this app's commands
+     * before anything is frozen. System binaries are filtered per path.
+     */
+    public static boolean shouldInspectProcess(String args) {
+        if (args == null) return false;
+        String text = args.trim();
+        if (text.isEmpty()) return false;
+        if (text.contains("ps -Aww")
+            || text.contains("ps -A -o")
+            || text.contains("tianguafangge-internal")
+            || text.contains("tianguafangge")
+            || text.contains("/data/adb/tianguafangge/")
+            || text.contains("/data/local/tmp/tianguafangge")
+            || text.contains("/data/local/tmp/tgfg-")) {
+            return false;
+        }
+        return INTERPRETER.matcher(text).find()
+            || SCRIPT_PATH.matcher(text).find()
+            || USER_SCRIPT_PATH.matcher(text).find();
+    }
+
+    /** User-writable script locations. System and root-tool paths are not frozen. */
+    public static boolean isUserScriptPath(String path) {
+        if (path == null || path.isEmpty()) return false;
+        return !path.startsWith("/system/")
+            && !path.startsWith("/system_ext/")
+            && !path.startsWith("/vendor/")
+            && !path.startsWith("/product/")
+            && !path.startsWith("/odm/")
+            && !path.startsWith("/apex/")
+            && !path.startsWith("/data/adb/")
+            && !path.startsWith("/bin/")
+            && !path.startsWith("/sbin/")
+            && !path.startsWith("/debug_ramdisk/")
+            && !path.startsWith("/data/local/tmp/tgfg-")
+            && !path.startsWith("/data/local/tmp/tianguafangge");
+    }
+
     public static String inlineLabel(String commandLine) {
         String value = commandLine == null ? "" : commandLine.trim();
         return value.length() > 220 ? value.substring(0, 220) + "..." : value;
@@ -332,27 +373,236 @@ public final class RuntimeScriptGuard {
     }
 
     public static byte[] readPathBytes(String path) {
+        return readPathBytes(path, 0);
+    }
+
+    /**
+     * Read the script file itself. An absolute path is opened directly.
+     * A relative name is joined to that process's cwd, then to the usual
+     * shared-storage directories, before any privileged head.
+     */
+    public static byte[] readPathBytes(String path, int pid) {
+        if (path == null || path.trim().isEmpty()) return null;
+        String clean = path.trim();
+        if (clean.startsWith("file://")) clean = clean.substring("file://".length());
+        if (!clean.startsWith("/")) {
+            String name = clean.startsWith("./") ? clean.substring(2) : clean;
+            String cwd = cwdOf(pid);
+            if (cwd != null && !name.isEmpty() && !name.contains("..")) {
+                byte[] fromCwd = readAbsolute(new File(cwd, name).getPath());
+                if (fromCwd != null) return fromCwd;
+            }
+            if (!name.isEmpty() && !name.contains("..")) {
+                byte[] fromBase = readRelativeBases(name);
+                if (fromBase != null) return fromBase;
+            }
+        }
+        return readAbsolute(clean);
+    }
+
+    private static byte[] readAbsolute(String clean) {
+        if (clean == null || clean.isEmpty()) return null;
+        byte[] direct = readDirect(clean);
+        if (direct != null) return direct;
         if (!PrivilegedExecutor.canExecute()) return null;
-        String quoted = shellQuote(path);
-        String command = "head -c " + (MAX_SCRIPT_BYTES + 1) + " " + quoted
-            + " | base64 2>/dev/null";
-        String output;
+        String alt = rootVisiblePath(clean);
         if (StellarPrivilegeHelper.isReady()) {
-            output = StellarPrivilegeHelper.exec(command);
-        } else if (ShizukuHelper.isReady()) {
-            output = ShizukuHelper.exec(command);
-        } else if (RootShell.suBinaryExists() && RootShell.hasRootGranted()) {
-            output = RootShell.execRoot(command);
-        } else {
+            byte[] data = decodePrivileged(StellarPrivilegeHelper.exec(readCommand(clean)));
+            if (data != null) return data;
+            if (alt != null) {
+                data = decodePrivileged(StellarPrivilegeHelper.exec(readCommand(alt)));
+                if (data != null) return data;
+            }
+        }
+        if (ShizukuHelper.isReady()) {
+            byte[] data = decodePrivileged(ShizukuHelper.exec(readCommand(clean)));
+            if (data != null) return data;
+            if (alt != null) {
+                data = decodePrivileged(ShizukuHelper.exec(readCommand(alt)));
+                if (data != null) return data;
+            }
+        }
+        if (RootShell.suBinaryExists() && RootShell.hasRootGranted()) {
+            if (alt != null) {
+                byte[] data = decodePrivileged(RootShell.execRoot(
+                    "tianguafangge-internal; " + readCommand(alt)
+                ));
+                if (data != null) return data;
+            }
+            return decodePrivileged(RootShell.execRoot(
+                "tianguafangge-internal; " + readCommand(clean)
+            ));
+        }
+        return null;
+    }
+
+    /** Relative script names only. The same file is often linked under several of these. */
+    private static byte[] readRelativeBases(String name) {
+        String[] bases = new String[] {
+            "/sdcard/Download",
+            "/sdcard",
+            "/storage/emulated/0/Download",
+            "/storage/emulated/0",
+            "/data/media/0/Download",
+            "/data/media/0"
+        };
+        for (int i = 0; i < bases.length; i++) {
+            byte[] data = readFileDirect(new File(bases[i], name).getPath());
+            if (data != null) return data;
+        }
+        return null;
+    }
+
+    /** Current directory of a running interpreter. Does not probe su by itself. */
+    private static String cwdOf(int pid) {
+        if (pid <= 1) return null;
+        try {
+            String canonical = new File("/proc/" + pid + "/cwd").getCanonicalPath();
+            if (canonical != null
+                && canonical.startsWith("/")
+                && !canonical.startsWith("/proc/")) {
+                return canonical;
+            }
+        } catch (Exception ignored) {
+        }
+        if (!RootShell.peekGranted()) return null;
+        String output = RootShell.execRoot(
+            "tianguafangge-internal; readlink /proc/" + pid + "/cwd 2>/dev/null"
+        );
+        if (output == null || !output.startsWith("[OK]")) return null;
+        int nl = output.indexOf('\n');
+        if (nl < 0 || nl + 1 >= output.length()) return null;
+        String link = output.substring(nl + 1).trim();
+        int end = link.indexOf('\n');
+        if (end >= 0) link = link.substring(0, end).trim();
+        if (!link.startsWith("/") || link.startsWith("/proc/")) return null;
+        return link;
+    }
+
+    /**
+     * Open the path as a normal file. /sdcard, /storage/emulated/0 and
+     * /data/media/0 are the same script on this phone.
+     */
+    private static byte[] readDirect(String path) {
+        String[] found = new String[4];
+        int count = 0;
+        count = addPath(found, count, path);
+        count = addPath(found, count, storagePath(path));
+        count = addPath(found, count, sdcardPath(path));
+        count = addPath(found, count, rootVisiblePath(path));
+        for (int i = 0; i < count; i++) {
+            byte[] data = readFileDirect(found[i]);
+            if (data != null) return data;
+        }
+        return null;
+    }
+
+    private static int addPath(String[] found, int count, String path) {
+        if (path == null || path.length() == 0 || count >= found.length) return count;
+        for (int i = 0; i < count; i++) {
+            if (path.equals(found[i])) return count;
+        }
+        found[count] = path;
+        return count + 1;
+    }
+
+    private static byte[] readFileDirect(String path) {
+        FileInputStream input = null;
+        try {
+            input = new FileInputStream(path);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int cap = MAX_SCRIPT_BYTES + 1;
+            int total = 0;
+            int read;
+            while (total < cap
+                && (read = input.read(buffer, 0, Math.min(buffer.length, cap - total))) > 0) {
+                output.write(buffer, 0, read);
+                total += read;
+            }
+            return output.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static String storagePath(String path) {
+        if (path.startsWith("/sdcard/")) {
+            return "/storage/emulated/0/" + path.substring("/sdcard/".length());
+        }
+        if ("/sdcard".equals(path)) return "/storage/emulated/0";
+        if (path.startsWith("/mnt/sdcard/")) {
+            return "/storage/emulated/0/" + path.substring("/mnt/sdcard/".length());
+        }
+        if (path.startsWith("/data/media/0/")) {
+            return "/storage/emulated/0/" + path.substring("/data/media/0/".length());
+        }
+        if ("/data/media/0".equals(path)) return "/storage/emulated/0";
+        return null;
+    }
+
+    private static String sdcardPath(String path) {
+        if (path.startsWith("/storage/emulated/0/")) {
+            return "/sdcard/" + path.substring("/storage/emulated/0/".length());
+        }
+        if ("/storage/emulated/0".equals(path)) return "/sdcard";
+        if (path.startsWith("/data/media/0/")) {
+            return "/sdcard/" + path.substring("/data/media/0/".length());
+        }
+        return null;
+    }
+
+    /**
+     * Global-namespace root cannot see an app's /sdcard or /storage/emulated
+     * mount. The same bytes live under /data/media.
+     */
+    private static String rootVisiblePath(String path) {
+        if ("/sdcard".equals(path) || "/mnt/sdcard".equals(path)) {
+            return "/data/media/0";
+        }
+        if (path.startsWith("/sdcard/")) {
+            return "/data/media/0/" + path.substring("/sdcard/".length());
+        }
+        if (path.startsWith("/mnt/sdcard/")) {
+            return "/data/media/0/" + path.substring("/mnt/sdcard/".length());
+        }
+        int marker = path.indexOf("/emulated/");
+        if (marker < 0) return null;
+        if (!path.startsWith("/storage/emulated/")
+            && !path.startsWith("/mnt/runtime/")
+            && !path.startsWith("/mnt/user/")) {
             return null;
         }
+        String tail = path.substring(marker + "/emulated/".length());
+        int slash = tail.indexOf('/');
+        String user = slash < 0 ? tail : tail.substring(0, slash);
+        String rest = slash < 0 ? "" : tail.substring(slash);
+        if (user.isEmpty() || !user.matches("[0-9]+")) return null;
+        String translated = "/data/media/" + user + rest;
+        return translated.equals(path) ? null : translated;
+    }
+
+    private static String readCommand(String path) {
+        return "head -c " + (MAX_SCRIPT_BYTES + 1) + " " + shellQuote(path)
+            + " 2>/dev/null | base64 2>/dev/null";
+    }
+
+    private static byte[] decodePrivileged(String output) {
         if (output == null || !output.startsWith("[OK]")) return null;
         int firstNewline = output.indexOf('\n');
         if (firstNewline < 0) return null;
         String encoded = output.substring(firstNewline + 1).replaceAll("\\s+", "");
         if (encoded.isEmpty()) return null;
         try {
-            return Base64.decode(encoded, Base64.DEFAULT);
+            byte[] data = Base64.decode(encoded, Base64.DEFAULT);
+            return data.length == 0 ? null : data;
         } catch (Exception e) {
             return null;
         }

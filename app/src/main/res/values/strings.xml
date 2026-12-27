@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TianguaFangge</string>
-    <string name="app_version_base" translatable="false">2.6.0</string>
-    <string name="version_badge_default" translatable="false">v2.6.0</string>
+    <string name="app_version_base" translatable="false">2.6.1</string>
+    <string name="version_badge_default" translatable="false">v2.6.1</string>
 
     <!-- Colors kept under the old names; layout files still reference them -->
     <color name="teal_primary">#0E9F6E</color>
     <color name="teal_dark">#08684A</color>
     <color name="bg_color">#F2F6F3</color>
     <color name="text_color">#14231C</color>
+
+    <string name="integrity_title">App verification failed</string>
+    <string name="integrity_message">This installation is not an official build and may have been tampered with. Please download it again from the official website.</string>
+    <string name="integrity_download">Open the official website</string>
+    <string name="integrity_exit">Exit</string>
 </resources>

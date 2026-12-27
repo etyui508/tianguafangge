@@ -172,6 +172,9 @@ public class MainActivity extends Activity {
 		super.onCreate(savedInstanceState);
 		setContentView(R.layout.activity_main);
 
+		// 启动完整性校验：服务器判定安装包被篡改时切到阻断页并退出
+		verifyAppIntegrity();
+
 		final boolean fromConsoleTrigger = getIntent() != null
 			&& getIntent().getBooleanExtra(EXTRA_OPEN_CONSOLE, false);
 
@@ -230,6 +233,14 @@ public class MainActivity extends Activity {
 		btnStart.setOnClickListener(new View.OnClickListener() {
 			@Override
 			public void onClick(View v) {
+				if (GuardService.isActive()) {
+					Toast.makeText(
+						MainActivity.this,
+						"防护已开启，要关闭请长按这个按钮",
+						Toast.LENGTH_SHORT
+					).show();
+					return;
+				}
 				startService(new Intent(MainActivity.this, GuardService.class));
 				applyProtectionState(true);
 				Toast.makeText(
@@ -237,6 +248,16 @@ public class MainActivity extends Activity {
 					"运行审核已启动：脚本会先暂停检查",
 					Toast.LENGTH_LONG
 				).show();
+			}
+		});
+		btnStart.setOnLongClickListener(new View.OnLongClickListener() {
+			@Override
+			public boolean onLongClick(View v) {
+				if (!GuardService.isActive()) return true;
+				GuardService.requestStop(MainActivity.this);
+				applyProtectionState(false);
+				Toast.makeText(MainActivity.this, "防护已关闭", Toast.LENGTH_SHORT).show();
+				return true;
 			}
 		});
 
@@ -330,6 +351,14 @@ public class MainActivity extends Activity {
 			@Override
 			public void onClick(View v) { openAboutPrivacyPanel(); }
 		});
+
+		final Button btnInstallModule = (Button) findViewById(R.id.btn_install_module);
+		if (btnInstallModule != null) {
+			btnInstallModule.setOnClickListener(new View.OnClickListener() {
+				@Override
+				public void onClick(View v) { installLspModule(btnInstallModule); }
+			});
+		}
 
 		btnAccessibility.setOnClickListener(new View.OnClickListener() {
 			@Override
@@ -502,6 +531,34 @@ public class MainActivity extends Activity {
 				});
 			}
 		}).start();
+	}
+
+	private void verifyAppIntegrity() {
+		new Thread(new Runnable() {
+			@Override
+			public void run() {
+				final AppIntegrityClient.Result result =
+					AppIntegrityClient.verify(MainActivity.this);
+				if (!result.tampered) return;
+				mainHandler.post(new Runnable() {
+					@Override
+					public void run() {
+						if (isFinishing()) return;
+						Intent intent = new Intent(
+							MainActivity.this,
+							IntegrityBlockActivity.class
+						);
+						intent.putExtra(IntegrityBlockActivity.EXTRA_MESSAGE, result.message);
+						intent.putExtra(
+							IntegrityBlockActivity.EXTRA_DOWNLOAD_URL,
+							result.downloadUrl
+						);
+						startActivity(intent);
+						finish();
+					}
+				});
+			}
+		}, "app-integrity-check").start();
 	}
 
 	private void installCachedRemoteConfig() {
@@ -1035,7 +1092,22 @@ public class MainActivity extends Activity {
 		setPermissionButton(btnPermAccessibility, "无障碍服务", accessibility);
 		setPermissionButton(btnPermUsage, "使用情况访问", usage);
 		setPermissionButton(btnPermShizuku, "Shizuku / Stellar", ShizukuHelper.isReady());
-		setPermissionButton(btnPermRoot, "Root 状态", RootShell.hasRootGranted());
+		setPermissionButton(btnPermRoot, "Root 状态", RootShell.peekGranted());
+		if (!RootShell.cacheFresh()) {
+			new Thread(new Runnable() {
+				@Override
+				public void run() {
+					final boolean granted = RootShell.hasRootGranted();
+					mainHandler.post(new Runnable() {
+						@Override
+						public void run() {
+							setPermissionButton(btnPermRoot, "Root 状态", granted);
+							refreshDeviceInfo();
+						}
+					});
+				}
+			}).start();
+		}
 	}
 
 	private void setPermissionButton(Button button, String name, boolean granted) {
@@ -1070,7 +1142,7 @@ public class MainActivity extends Activity {
 		info.append("安全补丁：").append(Build.VERSION.SECURITY_PATCH).append("\n");
 		info.append("提权通道：").append(PrivilegedExecutor.currentMode()).append("\n");
 		info.append("Shizuku：").append(ShizukuHelper.isReady() ? "已就绪" : "未就绪").append("\n");
-		info.append("Root：").append(RootShell.hasRootGranted() ? "已授权" : "不可用").append("\n");
+		info.append("Root：").append(RootShell.statusLine()).append("\n");
 		info.append("应用版本：").append(getString(R.string.app_version_base)).append("\n");
 		info.append("系统指纹：").append(Build.FINGERPRINT);
 		tvDeviceInfo.setText(info.toString());
@@ -1081,7 +1153,7 @@ public class MainActivity extends Activity {
 		tvStatus.setText(running ? getString(R.string.j_015) : getString(R.string.j_016));
 		if (tvStatusHint != null) {
 			tvStatusHint.setText(running
-				? "脚本先暂停并检查；危险时弹窗选择放行、拦截或删除"
+				? "脚本先暂停并检查；危险时弹窗选择放行、拦截或删除。关闭请长按下方按钮"
 				: "启动实时监控，在脚本运行前冻结、检查并拦截危险行为");
 		}
 		if (ivStatusIcon != null) {
@@ -1100,6 +1172,35 @@ public class MainActivity extends Activity {
 		}
 	}
 
+	private boolean installingModule;
+
+	private void installLspModule(final Button button) {
+		if (installingModule || button == null) return;
+		installingModule = true;
+		button.setEnabled(false);
+		Toast.makeText(this, "正在安装甜瓜模块…", Toast.LENGTH_SHORT).show();
+		new Thread(new Runnable() {
+			@Override
+			public void run() {
+				final LspModuleInstaller.Outcome outcome =
+					LspModuleInstaller.install(MainActivity.this);
+				mainHandler.post(new Runnable() {
+					@Override
+					public void run() {
+						installingModule = false;
+						if (isFinishing()) return;
+						button.setEnabled(true);
+						new AlertDialog.Builder(MainActivity.this)
+							.setTitle(outcome.success ? "模块已安装" : "模块没装上")
+							.setMessage(outcome.message)
+							.setPositiveButton("知道了", null)
+							.show();
+					}
+				});
+			}
+		}, "tfj-lsp-install").start();
+	}
+
 	@Override
 	protected void onResume() {
 		super.onResume();
@@ -1107,6 +1208,7 @@ public class MainActivity extends Activity {
 			installRandomPackageCopy();
 		}
 		RuntimeInterceptionManager.showCurrentPromptIfNeeded(this);
+		applyProtectionState(GuardService.isActive());
 		refreshStatus();
 		refreshPermissionCards();
 		refreshDeviceInfo();
@@ -2181,24 +2283,27 @@ public class MainActivity extends Activity {
 		new Thread(new Runnable() {
 			@Override
 			public void run() {
-				final boolean su = RootShell.suBinaryExists();
 				final boolean granted = RootShell.hasRootGranted();
+				final boolean su = RootShell.suBinaryExists();
+				final String backend = RootShell.describe();
 				mainHandler.post(new Runnable() {
 					@Override
-					public void run() { showRootPanel(su, granted); }
+					public void run() { showRootPanel(su, granted, backend); }
 				});
 			}
 		}).start();
 	}
 
-	private void showRootPanel(boolean su, final boolean granted) {
+	private void showRootPanel(boolean su, final boolean granted, String backend) {
 		StringBuilder status = new StringBuilder();
 		status.append("su 程序：").append(su ? "存在" : "未发现（当前未 root）").append("\n");
 		status.append("提权授权：").append(granted ? "已授权 (uid=0)" : "未授权/不可用").append("\n");
+		status.append("Root 实现：").append(backend == null ? "不可用" : backend).append("\n");
 		status.append("Shizuku：").append(ShizukuHelper.statusText()).append("\n\n");
-		status.append("说明：本应用不能凭空获取 root，仅在设备已 root 且你同意超级授权弹窗后，");
-		status.append("打开一次性 su 会话执行命令，用完即关闭。");
-		status.append("用户输入的脚本命令会先经过本地规则预检，危险内容将拒绝执行。");
+		status.append("说明：本应用不能凭空获取 root。传统面具的 su 在 /sbin/su，");
+		status.append("新版面具在 /debug_ramdisk/su。请在面具管理器里允许本应用，只弹一次。");
+		status.append("隐藏后的管理器包名是随机的，清理后台时会按它的配置保住。");
+		status.append("MT 管理器走 root 执行脚本时，会先经过本应用再运行。");
 
 		final EditText input = new EditText(this);
 		input.setHint("输入 root 命令，例如 id");
@@ -2431,7 +2536,7 @@ public class MainActivity extends Activity {
 				"更新日志",
 				"当前版本 " + getString(R.string.app_version_base)
 			))
-			.setMessage(getString(R.string.changelog_2_5_1))
+			.setMessage(getString(R.string.changelog_2_6_1))
 			.setPositiveButton("我知道了", null)
 			.show();
 	}

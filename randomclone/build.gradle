@@ -35,12 +35,13 @@ android {
         applicationId "com.tianguafangge.r${randomSuffix}"
         minSdk 26
         targetSdk 31
-        versionCode 32
-        versionName "2.6.0"
+        versionCode 33
+        versionName "2.6.1"
         manifestPlaceholders = [
             shizukuAuthority: "com.tianguafangge.r${randomSuffix}.shizuku",
             stellarAuthority: "com.tianguafangge.r${randomSuffix}.stellar",
-            bundledApkAuthority: "com.tianguafangge.r${randomSuffix}.stellar.install"
+            bundledApkAuthority: "com.tianguafangge.r${randomSuffix}.stellar.install",
+            scriptGateAuthority: "com.tianguafangge.r${randomSuffix}.scriptgate"
         ]
     }
 
@@ -80,4 +81,5 @@ dependencies {
         exclude: ['stellar-*.jar']
     )
     implementation fileTree(dir: '../app/libs-android', include: ['*.jar'])
+    compileOnly files('../app/libs-xposed/xposed-api-82.jar')
 }

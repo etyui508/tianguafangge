@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,8 +25,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Runtime script interception coordinator.
@@ -57,13 +61,39 @@ public final class RuntimeInterceptionManager {
         new ConcurrentHashMap<String, Long>();
     private static final Map<Integer, Long> blockedPids =
         new ConcurrentHashMap<Integer, Long>();
+    private static final Map<String, Long> allowedLaunches =
+        new ConcurrentHashMap<String, Long>();
     private static final ArrayDeque<Interception> promptQueue =
         new ArrayDeque<Interception>();
+    private static final Map<String, DecisionSlot> hookWaits =
+        new ConcurrentHashMap<String, DecisionSlot>();
 
     private static Context appContext;
     private static Interception currentPrompt;
 
     private RuntimeInterceptionManager() {}
+
+    /** One LSPosed call waits on this. The hook does not choose the result. */
+    static final class DecisionSlot {
+        private final CountDownLatch latch = new CountDownLatch(1);
+        private final AtomicBoolean done = new AtomicBoolean();
+        private volatile String decision = "DENY";
+
+        void complete(String value) {
+            if (!done.compareAndSet(false, true)) return;
+            if ("ALLOW".equals(value)) decision = "ALLOW";
+            latch.countDown();
+        }
+
+        String await() {
+            try {
+                latch.await(180000L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return decision;
+        }
+    }
 
     public static final class Interception {
         public final int rootPid;
@@ -74,6 +104,9 @@ public final class RuntimeInterceptionManager {
         public final boolean dangerous;
         public final String sha256;
         public final boolean inline;
+        public final boolean waitingShell;
+        public final String verdictToken;
+        public DecisionSlot slot;
         public String blockStatus = "";
 
         Interception(
@@ -86,6 +119,32 @@ public final class RuntimeInterceptionManager {
             String sha256,
             boolean inline
         ) {
+            this(
+                rootPid,
+                processIds,
+                path,
+                local,
+                cloud,
+                dangerous,
+                sha256,
+                inline,
+                false,
+                ""
+            );
+        }
+
+        Interception(
+            int rootPid,
+            int[] processIds,
+            String path,
+            RuntimeScriptGuard.Result local,
+            ScriptGuardClient.ScanResult cloud,
+            boolean dangerous,
+            String sha256,
+            boolean inline,
+            boolean waitingShell,
+            String verdictToken
+        ) {
             this.rootPid = rootPid;
             this.processIds = processIds;
             this.path = path;
@@ -94,14 +153,30 @@ public final class RuntimeInterceptionManager {
             this.dangerous = dangerous;
             this.sha256 = sha256 == null ? "" : sha256;
             this.inline = inline;
+            this.waitingShell = waitingShell;
+            this.verdictToken = verdictToken == null ? "" : verdictToken;
         }
 
         public String displayText() {
             StringBuilder text = new StringBuilder();
-            text.append("脚本已暂停，尚未继续运行。\n\n");
+            if (slot != null) {
+                text.append("脚本还没开始跑。内容已交回甜瓜，由应用判断。\n\n");
+            } else if (waitingShell) {
+                text.append("脚本还没开始跑，先等你确认。\n");
+                text.append("MT 管理器和它的 root 进程已一起冻结（")
+                    .append(processIds.length).append(" 个）。\n\n");
+            } else {
+                text.append("脚本已暂停，尚未继续运行。\n\n");
+            }
             text.append("文件：").append(path).append("\n");
-            text.append("根进程 PID：").append(rootPid)
-                .append("（已冻结 ").append(processIds.length).append(" 个进程）\n");
+            if (slot != null) {
+                text.append("调用进程 PID：").append(rootPid).append("\n");
+            } else if (!waitingShell) {
+                text.append("根进程 PID：").append(rootPid)
+                    .append("（已冻结 ").append(processIds.length).append(" 个进程）\n");
+            } else {
+                text.append("等待中的 su PID：").append(rootPid).append("\n");
+            }
             if (!sha256.isEmpty()) {
                 text.append("SHA-256：").append(sha256).append("\n");
             }
@@ -140,6 +215,270 @@ public final class RuntimeInterceptionManager {
             }
             return text.toString();
         }
+    }
+
+    /**
+     * A root su is already waiting and has not exec'd the script yet.
+     * Allow writes a verdict; it does not send SIGCONT.
+     */
+    public static void reviewWaitingShell(
+        Context context,
+        final int pid,
+        String kind,
+        String subject,
+        String command,
+        final String token
+    ) {
+        if (context == null || pid <= 1 || token == null || token.isEmpty()) {
+            MtShellHook.writeVerdict(pid, "DENY", token);
+            return;
+        }
+        final Context c = context.getApplicationContext();
+        appContext = c;
+        final boolean inline = !"file".equals(kind);
+        final String path = inline
+            ? "[内联命令] " + RuntimeScriptGuard.inlineLabel(command)
+            : subject;
+        final String key = "gate|" + pid + "|" + path;
+        synchronized (LOCK) {
+            if (!processing.add(key)) return;
+        }
+        final byte[] inlineData = command == null
+            ? new byte[0]
+            : command.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        final String launchMarker = inline ? (command == null ? "" : command) : path;
+        if (recentlyAllowedLaunch(launchMarker) || recentlyAllowedLaunch(path)) {
+            MtShellHook.writeVerdict(pid, "ALLOW", token);
+            synchronized (LOCK) {
+                processing.remove(key);
+            }
+            return;
+        }
+        final int[] frozen = freezeTargets(c, pid);
+        workers.execute(new Runnable() {
+            @Override
+            public void run() {
+                runSignal("STOP", frozen, false);
+                try {
+                    byte[] data = inline
+                        ? inlineData
+                        : MtShellHook.takeScriptBody(c, pid);
+                    if (!inline && data == null) {
+                        data = RuntimeScriptGuard.readPathBytes(path, pid);
+                    }
+                    RuntimeScriptGuard.Result local =
+                        RuntimeScriptGuard.inspectData(path, data);
+                    ScriptGuardClient.ScanResult cloud = null;
+                    boolean dangerous = local.blocked;
+                    String sha256 = local.sha256;
+                    if (WhitelistStore.isAllowed(c, sha256, path)) {
+                        noteAllowedLaunch(launchMarker);
+                        MtShellHook.writeVerdict(pid, "ALLOW", token);
+                        runSignal("CONT", frozen, false);
+                        safePids.put(pid, System.currentTimeMillis() + SAFE_HASH_MS);
+                        synchronized (LOCK) {
+                            processing.remove(key);
+                        }
+                        return;
+                    }
+                    Long blockedUntil = blockedHashes.get(sha256);
+                    if (blockedUntil != null
+                        && blockedUntil.longValue() > System.currentTimeMillis()) {
+                        MtShellHook.writeVerdict(pid, "DENY", token);
+                        forceKillTree(pid, frozen);
+                        synchronized (LOCK) {
+                            processing.remove(key);
+                        }
+                        return;
+                    }
+                    synchronized (LOCK) {
+                        Long approvedUntil = approvedHashes.get(sha256);
+                        if (approvedUntil != null
+                            && approvedUntil.longValue() > System.currentTimeMillis()) {
+                            noteAllowedLaunch(launchMarker);
+                            MtShellHook.writeVerdict(pid, "ALLOW", token);
+                            runSignal("CONT", frozen, false);
+                            safePids.put(pid, System.currentTimeMillis() + SAFE_HASH_MS);
+                            processing.remove(key);
+                            return;
+                        }
+                    }
+                    if (data != null && data.length > 0
+                        && data.length <= ScriptGuardClient.MAX_UPLOAD_BYTES) {
+                        boolean cachedSafe;
+                        synchronized (LOCK) {
+                            Long until = safeHashes.get(sha256);
+                            cachedSafe = until != null
+                                && until.longValue() > System.currentTimeMillis();
+                        }
+                        if (!cachedSafe) {
+                            cloud = ScriptGuardClient.scanForRuntime(data, basename(path));
+                            if (cloud.online) {
+                                dangerous = dangerous || cloud.dangerous;
+                                if (!cloud.dangerous && !local.blocked) {
+                                    safeHashes.put(
+                                        sha256,
+                                        System.currentTimeMillis() + SAFE_HASH_MS
+                                    );
+                                }
+                            }
+                        } else {
+                            cloud = safeCloudResult();
+                        }
+                    }
+                    if (!dangerous) {
+                        noteAllowedLaunch(launchMarker);
+                        MtShellHook.writeVerdict(pid, "ALLOW", token);
+                        runSignal("CONT", frozen, false);
+                        safePids.put(pid, System.currentTimeMillis() + SAFE_HASH_MS);
+                        synchronized (LOCK) {
+                            processing.remove(key);
+                        }
+                        return;
+                    }
+                    enqueue(new Interception(
+                        pid,
+                        frozen,
+                        path,
+                        local,
+                        cloud,
+                        true,
+                        sha256,
+                        inline,
+                        true,
+                        token
+                    ));
+                } catch (Throwable error) {
+                    Log.e(TAG, "su gate review failed", error);
+                    MtShellHook.writeVerdict(pid, "DENY", token);
+                    forceKillTree(pid, frozen);
+                    synchronized (LOCK) {
+                        processing.remove(key);
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * Bytes already read by the LSPosed hook, in the caller's namespace.
+     * Returns ALLOW or DENY. Does not decide inside the hook.
+     */
+    public static String reviewSupplied(
+        Context context,
+        int pid,
+        String kind,
+        String subject,
+        String command,
+        byte[] supplied
+    ) {
+        if (context == null || !ScriptGate.isActive()) return "ALLOW";
+        final Context c = context.getApplicationContext();
+        appContext = c;
+        final boolean inline = !"file".equals(kind);
+        final String path = inline
+            ? "[内联命令] " + RuntimeScriptGuard.inlineLabel(command)
+            : (subject == null ? "" : subject);
+        final String launchMarker = inline ? (command == null ? "" : command) : path;
+        if (recentlyAllowedLaunch(launchMarker) || recentlyAllowedLaunch(path)) {
+            return "ALLOW";
+        }
+        final String flightKey = launchMarker.length() > 180
+            ? launchMarker.substring(0, 180)
+            : launchMarker;
+        DecisionSlot slot = new DecisionSlot();
+        DecisionSlot existing = hookWaits.putIfAbsent(flightKey, slot);
+        if (existing != null) return existing.await();
+        try {
+            byte[] data = supplied;
+            if (data == null && inline && command != null) {
+                data = command.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            }
+            if (data == null && !inline) {
+                data = readFromCallerNamespace(pid, subject);
+                if (data == null) data = RuntimeScriptGuard.readPathBytes(subject, pid);
+            }
+            RuntimeScriptGuard.Result local = RuntimeScriptGuard.inspectData(path, data);
+            boolean dangerous = local.blocked;
+            String sha256 = local.sha256;
+            if (WhitelistStore.isAllowed(c, sha256, path)) {
+                noteAllowedLaunch(launchMarker);
+                slot.complete("ALLOW");
+                return "ALLOW";
+            }
+            Long blockedUntil = blockedHashes.get(sha256);
+            if (blockedUntil != null
+                && blockedUntil.longValue() > System.currentTimeMillis()) {
+                slot.complete("DENY");
+                silentKill(pid, new int[]{pid});
+                return "DENY";
+            }
+            synchronized (LOCK) {
+                Long approvedUntil = approvedHashes.get(sha256);
+                if (approvedUntil != null
+                    && approvedUntil.longValue() > System.currentTimeMillis()) {
+                    noteAllowedLaunch(launchMarker);
+                    slot.complete("ALLOW");
+                    return "ALLOW";
+                }
+            }
+            ScriptGuardClient.ScanResult cloud = null;
+            if (data != null && data.length > 0
+                && data.length <= ScriptGuardClient.MAX_UPLOAD_BYTES) {
+                boolean cachedSafe;
+                synchronized (LOCK) {
+                    Long until = safeHashes.get(sha256);
+                    cachedSafe = until != null
+                        && until.longValue() > System.currentTimeMillis();
+                }
+                if (!cachedSafe) {
+                    cloud = ScriptGuardClient.scanForRuntime(data, basename(path));
+                    if (cloud.online) {
+                        dangerous = dangerous || cloud.dangerous;
+                        if (!cloud.dangerous && !local.blocked) {
+                            safeHashes.put(
+                                sha256,
+                                System.currentTimeMillis() + SAFE_HASH_MS
+                            );
+                        }
+                    }
+                } else {
+                    cloud = safeCloudResult();
+                }
+            }
+            if (!dangerous) {
+                noteAllowedLaunch(launchMarker);
+                safePids.put(pid, System.currentTimeMillis() + SAFE_HASH_MS);
+                slot.complete("ALLOW");
+                return "ALLOW";
+            }
+            Interception item = new Interception(
+                pid,
+                new int[0],
+                path,
+                local,
+                cloud,
+                true,
+                sha256,
+                inline,
+                true,
+                ""
+            );
+            item.slot = slot;
+            enqueue(item);
+            return slot.await();
+        } catch (Throwable error) {
+            Log.e(TAG, "lsposed review failed", error);
+            slot.complete("DENY");
+            return "DENY";
+        } finally {
+            hookWaits.remove(flightKey, slot);
+        }
+    }
+
+    private static byte[] readFromCallerNamespace(int pid, String path) {
+        if (pid <= 1 || path == null || !path.startsWith("/")) return null;
+        return RuntimeScriptGuard.readPathBytes("/proc/" + pid + "/root" + path);
     }
 
     public static void review(
@@ -191,7 +530,7 @@ public final class RuntimeInterceptionManager {
             if (!processing.add(key)) return;
         }
 
-        final int[] tree = collectProcessTree(process.pid);
+        final int[] tree = freezeTargets(c, process.pid);
         Log.i(TAG, "freezing runtime tree root=" + process.pid
             + " pids=" + tree.length + " path=" + path);
         if (tree.length == 0) {
@@ -209,7 +548,7 @@ public final class RuntimeInterceptionManager {
             public void run() {
                 byte[] data = inline
                     ? inlineData
-                    : RuntimeScriptGuard.readPathBytes(path);
+                    : RuntimeScriptGuard.readPathBytes(path, process.pid);
                 RuntimeScriptGuard.Result local =
                     RuntimeScriptGuard.inspectData(path, data);
 
@@ -219,6 +558,7 @@ public final class RuntimeInterceptionManager {
 
                 if (WhitelistStore.isAllowed(c, sha256, path)) {
                     blockedHashes.remove(sha256);
+                    noteAllowedLaunch(path);
                     runSignal("CONT", tree, false);
                     safePids.put(
                         process.pid,
@@ -248,6 +588,7 @@ public final class RuntimeInterceptionManager {
                     Long approvedUntil = approvedHashes.get(sha256);
                     if (approvedUntil != null
                         && approvedUntil.longValue() > System.currentTimeMillis()) {
+                        noteAllowedLaunch(path);
                         runSignal("CONT", tree, false);
                         safePids.put(
                             process.pid,
@@ -282,6 +623,7 @@ public final class RuntimeInterceptionManager {
                 }
 
                 if (!dangerous) {
+                    noteAllowedLaunch(path);
                     runSignal("CONT", tree, false);
                     safePids.put(
                         process.pid,
@@ -312,6 +654,35 @@ public final class RuntimeInterceptionManager {
         });
     }
 
+    /** Remember a script the user or the scanner already released, so ps does not freeze it again. */
+    public static void noteAllowedLaunch(String marker) {
+        if (marker == null) return;
+        String value = marker.trim();
+        if (value.startsWith("[内联命令]")) {
+            value = value.substring("[内联命令]".length()).trim();
+        }
+        value = value.replace('\n', ' ').replace('\r', ' ');
+        if (value.length() > 180) value = value.substring(0, 180);
+        value = value.trim();
+        if (value.isEmpty()) return;
+        allowedLaunches.put(value, System.currentTimeMillis() + SAFE_HASH_MS);
+    }
+
+    public static boolean recentlyAllowedLaunch(String args) {
+        if (args == null || args.isEmpty() || allowedLaunches.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        boolean allowed = false;
+        for (Map.Entry<String, Long> entry : allowedLaunches.entrySet()) {
+            Long until = entry.getValue();
+            if (until == null || until.longValue() < now) {
+                allowedLaunches.remove(entry.getKey());
+                continue;
+            }
+            if (!allowed && args.contains(entry.getKey())) allowed = true;
+        }
+        return allowed;
+    }
+
     private static ScriptGuardClient.ScanResult safeCloudResult() {
         ScriptGuardClient.ScanResult result = new ScriptGuardClient.ScanResult();
         result.online = true;
@@ -324,9 +695,17 @@ public final class RuntimeInterceptionManager {
     private static void enqueue(final Interception interception) {
         synchronized (LOCK) {
             if (promptQueue.size() >= MAX_PROMPT_QUEUE) {
+                completeSlot(interception, "DENY");
                 rememberBlocked(interception);
+                if (interception.waitingShell) {
+                    MtShellHook.writeVerdict(
+                        interception.rootPid,
+                        "DENY",
+                        interception.verdictToken
+                    );
+                }
                 forceKillTree(interception.rootPid, interception.processIds);
-                processing.remove(interception.rootPid + "|" + interception.path);
+                processing.remove(processingKey(interception));
                 main.post(new Runnable() {
                     @Override
                     public void run() {
@@ -375,8 +754,16 @@ public final class RuntimeInterceptionManager {
                 long now = System.currentTimeMillis();
                 if ((hashUntil != null && hashUntil.longValue() > now)
                     || (pidUntil != null && pidUntil.longValue() > now)) {
+                    completeSlot(candidate, "DENY");
+                    if (candidate.waitingShell) {
+                        MtShellHook.writeVerdict(
+                            candidate.rootPid,
+                            "DENY",
+                            candidate.verdictToken
+                        );
+                    }
                     forceKillTree(candidate.rootPid, candidate.processIds);
-                    processing.remove(candidate.rootPid + "|" + candidate.path);
+                    processing.remove(processingKey(candidate));
                     continue;
                 }
                 currentPrompt = candidate;
@@ -425,22 +812,41 @@ public final class RuntimeInterceptionManager {
         RuntimeDecisionOverlay.dismiss();
         blockedHashes.remove(interception.sha256);
         blockedPids.remove(interception.rootPid);
+        noteAllowedLaunch(interception.path);
+        if (interception.waitingShell) {
+            MtShellHook.writeVerdict(
+                interception.rootPid,
+                "ALLOW",
+                interception.verdictToken
+            );
+        }
         runSignal("CONT", interception.processIds, false);
         approvedHashes.put(
             interception.sha256,
             System.currentTimeMillis() + APPROVED_PATH_MS
         );
+        completeSlot(interception, "ALLOW");
         safePids.put(
             interception.rootPid,
             System.currentTimeMillis() + SAFE_HASH_MS
         );
-        toast("已放行，脚本继续运行");
+        toast(interception.waitingShell ? "已放行，脚本开始运行" : "已放行，脚本继续运行");
         finishPrompt(interception);
     }
 
     private static void block(final Interception interception) {
+        completeSlot(interception, "DENY");
         rememberBlocked(interception);
-        interception.blockStatus = "正在终止整棵进程树…";
+        if (interception.waitingShell) {
+            MtShellHook.writeVerdict(
+                interception.rootPid,
+                "DENY",
+                interception.verdictToken
+            );
+            interception.blockStatus = "正在停掉 MT 管理器…";
+        } else {
+            interception.blockStatus = "正在终止整棵进程树…";
+        }
         showBlockedDecision(interception);
         workers.execute(new Runnable() {
             @Override
@@ -450,8 +856,10 @@ public final class RuntimeInterceptionManager {
                     interception.processIds
                 );
                 interception.blockStatus = killed
-                    ? "进程树已终止"
-                    : "进程树可能仍在运行，将继续静默追杀";
+                    ? (interception.waitingShell
+                        ? "MT 管理器已停掉"
+                        : "进程树已终止")
+                    : "进程可能仍在运行，将继续静默追杀";
                 main.post(new Runnable() {
                     @Override
                     public void run() {
@@ -491,10 +899,18 @@ public final class RuntimeInterceptionManager {
     }
 
     private static void keepFile(Interception interception) {
+        completeSlot(interception, "DENY");
         rememberBlocked(interception);
         RuntimeDecisionOverlay.dismiss();
         toast("已拦截，正在强制终止进程，文件已保留");
         finishPrompt(interception);
+        if (interception.waitingShell) {
+            MtShellHook.writeVerdict(
+                interception.rootPid,
+                "DENY",
+                interception.verdictToken
+            );
+        }
         workers.execute(new Runnable() {
             @Override
             public void run() {
@@ -504,16 +920,37 @@ public final class RuntimeInterceptionManager {
     }
 
     private static void deleteFile(final Interception interception) {
+        completeSlot(interception, "DENY");
         rememberBlocked(interception);
         if (interception.inline) {
+            if (interception.waitingShell) {
+                MtShellHook.writeVerdict(
+                    interception.rootPid,
+                    "DENY",
+                    interception.verdictToken
+                );
+            }
             RuntimeDecisionOverlay.dismiss();
             finishPrompt(interception);
             toast("内联命令没有可删除的脚本文件，进程已拦截");
+            workers.execute(new Runnable() {
+                @Override
+                public void run() {
+                    forceKillTree(interception.rootPid, interception.processIds);
+                }
+            });
             return;
         }
         workers.execute(new Runnable() {
             @Override
             public void run() {
+                if (interception.waitingShell) {
+                    MtShellHook.writeVerdict(
+                        interception.rootPid,
+                        "DENY",
+                        interception.verdictToken
+                    );
+                }
                 forceKillTree(interception.rootPid, interception.processIds);
                 final boolean deleted = deletePathStrong(interception.path);
                 main.post(new Runnable() {
@@ -530,9 +967,20 @@ public final class RuntimeInterceptionManager {
         });
     }
 
+    private static void completeSlot(Interception interception, String decision) {
+        if (interception != null && interception.slot != null) {
+            interception.slot.complete(decision);
+        }
+    }
+
+    private static String processingKey(Interception interception) {
+        String prefix = interception.waitingShell ? "gate|" : "";
+        return prefix + interception.rootPid + "|" + interception.path;
+    }
+
     private static void finishPrompt(Interception interception) {
         synchronized (LOCK) {
-            processing.remove(interception.rootPid + "|" + interception.path);
+            processing.remove(processingKey(interception));
             if (currentPrompt == interception) currentPrompt = null;
         }
         main.post(new Runnable() {
@@ -596,6 +1044,7 @@ public final class RuntimeInterceptionManager {
             int index = 0;
             for (int pid : targets) current[index++] = pid;
             runSignal("KILL", current, true);
+            forceStopMtPackages();
 
             if (!isProcessAlive(rootPid)) return true;
             if (attempt == 1 && RootShell.suBinaryExists() && RootShell.hasRootGranted()) {
@@ -613,7 +1062,120 @@ public final class RuntimeInterceptionManager {
                 break;
             }
         }
+        forceStopMtPackages();
         return !isProcessAlive(rootPid);
+    }
+
+    private static final String[] MT_PACKAGES = {
+        "bin.mt.plus",
+        "bin.mt.plus.canary",
+        "bin.mt.termex"
+    };
+
+    /**
+     * Script pid tree plus every MT Manager process. MT runs the script in
+     * the app and in the root helper {@code mtio}, so stopping one child
+     * leaves the rest running.
+     */
+    private static int[] freezeTargets(Context context, int rootPid) {
+        LinkedHashSet<Integer> ids = new LinkedHashSet<Integer>();
+        if (rootPid > 1) {
+            for (int pid : collectProcessTree(rootPid)) {
+                if (pid > 1) ids.add(pid);
+            }
+        }
+        for (int pid : mtManagerPids(context)) {
+            if (pid > 1) ids.add(pid);
+        }
+        ids.remove(android.os.Process.myPid());
+        int[] result = new int[ids.size()];
+        int index = 0;
+        for (Integer pid : ids) result[index++] = pid;
+        return result;
+    }
+
+    private static int[] mtManagerPids(Context context) {
+        Set<Integer> uids = new HashSet<Integer>();
+        if (context != null) {
+            PackageManager pm = context.getPackageManager();
+            for (String packageName : MT_PACKAGES) {
+                try {
+                    uids.add(pm.getPackageUid(packageName, 0));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        int myUid = android.os.Process.myUid();
+        PrivilegedExecutor.Result listing = PrivilegedExecutor.run(
+            "ps -Aww -o PID,PPID,UID,ARGS 2>/dev/null",
+            4000L
+        );
+        if (!listing.success) return new int[0];
+        List<int[]> rows = new ArrayList<int[]>();
+        List<Boolean> seeds = new ArrayList<Boolean>();
+        String[] lines = listing.output.split("\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String[] parts = trimmed.split("\\s+", 4);
+            if (parts.length < 3) continue;
+            int pid;
+            int ppid;
+            int uid;
+            try {
+                pid = Integer.parseInt(parts[0]);
+                ppid = Integer.parseInt(parts[1]);
+                uid = Integer.parseInt(parts[2]);
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            if (pid <= 1 || uid == myUid) continue;
+            String args = parts.length > 3 ? parts[3] : "";
+            if (args.contains("tianguafangge")) continue;
+            boolean manager = uids.contains(uid)
+                || args.startsWith("mtio")
+                || args.contains("@bin.mt.plus")
+                || args.contains("@bin.mt.termex")
+                || args.contains("@bin.mt.plus.canary");
+            rows.add(new int[]{pid, ppid});
+            seeds.add(manager);
+        }
+        Map<Integer, List<Integer>> children = new HashMap<Integer, List<Integer>>();
+        LinkedHashSet<Integer> roots = new LinkedHashSet<Integer>();
+        for (int i = 0; i < rows.size(); i++) {
+            int pid = rows.get(i)[0];
+            int ppid = rows.get(i)[1];
+            if (seeds.get(i)) roots.add(pid);
+            List<Integer> values = children.get(ppid);
+            if (values == null) {
+                values = new ArrayList<Integer>();
+                children.put(ppid, values);
+            }
+            values.add(pid);
+        }
+        LinkedHashSet<Integer> ordered = new LinkedHashSet<Integer>();
+        ArrayDeque<Integer> queue = new ArrayDeque<Integer>(roots);
+        while (!queue.isEmpty() && ordered.size() < 256) {
+            int pid = queue.removeFirst();
+            if (!ordered.add(pid)) continue;
+            List<Integer> values = children.get(pid);
+            if (values != null) queue.addAll(values);
+        }
+        int[] result = new int[ordered.size()];
+        int index = 0;
+        for (Integer pid : ordered) result[index++] = pid;
+        return result;
+    }
+
+    private static void forceStopMtPackages() {
+        PrivilegedExecutor.run(
+            "tianguafangge-internal; "
+                + "am force-stop bin.mt.plus; "
+                + "am force-stop bin.mt.plus.canary; "
+                + "am force-stop bin.mt.termex; "
+                + "true",
+            8000L
+        );
     }
 
     private static boolean isProcessAlive(int pid) {

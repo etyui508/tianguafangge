@@ -16,7 +16,7 @@
     <string name="j_014">Unable to open app settings</string>
     <string name="j_015">Protection running</string>
     <string name="j_016">Protection not started</string>
-    <string name="j_017">Monitoring running</string>
+    <string name="j_017">Long-press to turn off</string>
     <string name="j_018">Start background real-time monitoring</string>
     <string name="j_019">One-tap authorization: Next steps</string>
     <string name="j_020">Runtime permissions handled.\n\nStill need to enable as needed:\n</string>

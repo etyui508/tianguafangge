@@ -14,14 +14,20 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class GuardService extends Service {
     private static final String TAG = "TFJ-RuntimeGuard";
+    public static final String ACTION_STOP = "com.tianguafangge.action.STOP_GUARD";
+    private static final String EXTRA_TICKET = "ticket";
+    private static final AtomicInteger GENERATION = new AtomicInteger();
+    private static volatile boolean active;
     private volatile boolean isRunning = false;
     private Thread scanThread;
     private static final long SCAN_INTERVAL_MS = 150L;
     private long lastPrivilegeWarningAt;
     private long lastListingWarningAt;
+    private boolean notifiedRoot;
 
     @Override
     public void onCreate() {
@@ -45,19 +51,72 @@ public class GuardService extends Service {
         }
     }
 
+    public static void requestStop(android.content.Context context) {
+        active = false;
+        if (context == null) return;
+        int ticket = GENERATION.incrementAndGet();
+        Intent intent = new Intent(context, GuardService.class);
+        intent.setAction(ACTION_STOP);
+        intent.putExtra(EXTRA_TICKET, ticket);
+        try {
+            context.startService(intent);
+        } catch (Throwable error) {
+            Log.w(TAG, "requestStop failed", error);
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            beginShutdown(intent.getIntExtra(EXTRA_TICKET, GENERATION.get()));
+            return START_NOT_STICKY;
+        }
         Log.i(TAG, "GuardService onStart running=" + isRunning
             + " privileged=" + PrivilegedExecutor.canExecute());
-        startScanLoopIfNeeded();
-        // 后台守护进程同时挂上音量键监听（需要 Shizuku 授权）
-        InputKeyWatcher.start(this);
-        updateNotification(
+        GENERATION.incrementAndGet();
+        active = true;
+        showRunningNotification(
             PrivilegedExecutor.canExecute()
                 ? "脚本先暂停审核；危险时弹窗决定放行或拦截"
                 : "仅本地静态防护；启用 Shizuku/root 后可监控脚本进程"
         );
+        MtShellHook.start();
+        ScriptGate.setActive(true);
+        startScanLoopIfNeeded();
+        // 后台守护进程同时挂上音量键监听（需要 Shizuku 授权）
+        InputKeyWatcher.start(this);
         return START_STICKY;
+    }
+
+    private void beginShutdown(final int ticket) {
+        if (ticket != GENERATION.get()) return;
+        active = false;
+        isRunning = false;
+        if (scanThread != null) {
+            scanThread.interrupt();
+            scanThread = null;
+        }
+        ScriptGate.setActive(false);
+        MtShellHook.disarm();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignored) {
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (ticket != GENERATION.get()) return;
+                    MtShellHook.release();
+                } catch (Throwable error) {
+                    Log.e(TAG, "guard release failed", error);
+                } finally {
+                    if (ticket == GENERATION.get()) {
+                        stopSelf();
+                    }
+                }
+            }
+        }, "tfj-guard-stop").start();
     }
 
     private synchronized void startScanLoopIfNeeded() {
@@ -89,6 +148,11 @@ public class GuardService extends Service {
     }
 
     private void scanProcesses() {
+        MtShellHook.pulse(this);
+        if (!notifiedRoot && (MtShellHook.isMounted() || RootShell.peekGranted())) {
+            notifiedRoot = true;
+            updateNotification("已接上 root。脚本先暂停审核；危险时弹窗决定放行或拦截");
+        }
         if (!PrivilegedExecutor.canExecute()) {
             long now = System.currentTimeMillis();
             if (now - lastPrivilegeWarningAt > 30000L) {
@@ -98,9 +162,7 @@ public class GuardService extends Service {
             return;
         }
         PrivilegedExecutor.Result listing = PrivilegedExecutor.run(
-            "ps -A -o PID,PPID,NAME,ARGS 2>/dev/null"
-                + " | grep -E '\\.(sh|bash|zsh|js|mjs|cjs|lua|py|ps1|vbs|php|pl|rb|bat|cmd|au3)([[:space:]]|$)|"
-                + "(^|[[:space:]])(sh|bash|dash|zsh)([[:space:]]|$)'",
+            "ps -Aww -o PID,PPID,NAME,ARGS 2>/dev/null",
             3000L
         );
         if (listing.output.isEmpty()) {
@@ -123,19 +185,26 @@ public class GuardService extends Service {
 
         String[] lines = listing.output.split("\n");
         for (String line : lines) {
+            if (line.startsWith("[OK]") || line.startsWith("[ERROR]")
+                || line.startsWith("[DENIED]") || line.startsWith("[BLOCKED]")) {
+                continue;
+            }
             RuntimeScriptGuard.ProcessLine process = RuntimeScriptGuard.parseProcessLine(line);
             if (process == null || process.pid <= 1 || process.pid == android.os.Process.myPid()) {
                 continue;
             }
-            if (RandomPackageInstaller.isOwnStagingCommand(process.args)) {
-                continue;
-            }
+            if (!RuntimeScriptGuard.shouldInspectProcess(process.args)) continue;
+            if (RandomPackageInstaller.isOwnStagingCommand(process.args)) continue;
+            if (RuntimeInterceptionManager.recentlyAllowedLaunch(process.args)) continue;
             List<String> paths = RuntimeScriptGuard.extractScriptPaths(process.args);
-            if (!paths.isEmpty()) {
-                for (String path : paths) {
-                    RuntimeInterceptionManager.review(this, process, path);
-                }
-            } else if (RuntimeScriptGuard.isInlineDanger(process.args)) {
+            boolean reviewedFile = false;
+            for (String path : paths) {
+                if (!RuntimeScriptGuard.isUserScriptPath(path)) continue;
+                if (RuntimeInterceptionManager.recentlyAllowedLaunch(path)) continue;
+                reviewedFile = true;
+                RuntimeInterceptionManager.review(this, process, path);
+            }
+            if (!reviewedFile && RuntimeScriptGuard.isInlineDanger(process.args)) {
                 RuntimeInterceptionManager.reviewInline(this, process, process.args);
             }
         }
@@ -192,6 +261,20 @@ public class GuardService extends Service {
         nm.notify((int) System.currentTimeMillis(), builder.build());
     }
 
+    private void showRunningNotification(String text) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification notification = new Notification.Builder(this, "guard")
+                .setContentTitle("甜瓜防护助手运行中")
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setOngoing(true)
+                .build();
+            startForeground(1, notification);
+            return;
+        }
+        updateNotification(text);
+    }
+
     private void updateNotification(String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         Notification.Builder builder;
@@ -207,12 +290,23 @@ public class GuardService extends Service {
         nm.notify(1, builder.build());
     }
 
+    public static boolean isActive() {
+        return active;
+    }
+
     @Override
     public void onDestroy() {
+        active = false;
         isRunning = false;
         if (scanThread != null) {
             scanThread.interrupt();
             scanThread = null;
+        }
+        ScriptGate.setActive(false);
+        MtShellHook.disarm();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignored) {
         }
         super.onDestroy();
     }

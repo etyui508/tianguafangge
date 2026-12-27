@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 <string name="app_name">甜瓜防护助手</string>
-<string name="app_version_base" translatable="false">2.6.0</string>
-<string name="version_badge_default" translatable="false">v2.6.0</string>
+<string name="app_version_base" translatable="false">2.6.1</string>
+<string name="version_badge_default" translatable="false">v2.6.1</string>
 <!-- 以下 4 个颜色名沿用旧版，其他文件可能仍在引用；数值已换成新色板 -->
 <color name="teal_primary">#0E9F6E</color>
 <color name="teal_dark">#08684A</color>
 <color name="bg_color">#F2F6F3</color>
 <color name="text_color">#14231C</color>
+
+<string name="integrity_title">安装包校验失败</string>
+<string name="integrity_message">此安装包不是官方版本，可能已被篡改。请前往甜瓜.top 官网重新下载安装。</string>
+<string name="integrity_download">前往官网重新下载</string>
+<string name="integrity_exit">退出</string>
 </resources>

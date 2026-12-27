@@ -54,4 +54,5 @@
     <string name="ui_052">Protection</string>
     <string name="ui_053">Permissions</string>
     <string name="ui_054">Terminal</string>
+    <string name="ui_055">Install Tiangua module</string>
 </resources>
